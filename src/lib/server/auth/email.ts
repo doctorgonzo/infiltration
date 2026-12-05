@@ -1,14 +1,29 @@
 // ═══════════════════════════════════════════════════════════
 // EMAIL — send the magic login link. Uses Resend if configured;
 // otherwise logs the link to the server console (dev fallback).
+//
+// Every env read goes through envVar() and happens per call.
+// Reading at module load captured the value before the server
+// had its environment, so a key set in .env was never seen.
 // ═══════════════════════════════════════════════════════════
 
-const RESEND_API_KEY = process.env.RESEND_API_KEY || '';
-const FROM_EMAIL = process.env.AUTH_FROM_EMAIL || 'Infiltration <noreply@infiltration.local>';
+import { envVar } from '$lib/server/env';
+
+// Reserved-TLD placeholder: Resend can never verify this domain, so a
+// send attempt from it is rejected (403) rather than merely undelivered.
+const PLACEHOLDER_FROM = 'Infiltration <noreply@infiltration.local>';
+
+/** True when a real email provider is wired up; false means dev-console mode. */
+export function mailConfigured(): boolean {
+	return !!envVar('RESEND_API_KEY');
+}
 
 export async function sendMagicLink(email: string, link: string): Promise<void> {
+	const apiKey = envVar('RESEND_API_KEY');
+	const from = envVar('AUTH_FROM_EMAIL') || PLACEHOLDER_FROM;
+
 	// No email provider configured → dev mode: print the link so you can click it.
-	if (!RESEND_API_KEY) {
+	if (!apiKey) {
 		console.log(`\n${'─'.repeat(60)}`);
 		console.log(`[auth] MAGIC LINK for ${email} (no RESEND_API_KEY — dev mode):`);
 		console.log(`[auth] ${link}`);
@@ -16,14 +31,25 @@ export async function sendMagicLink(email: string, link: string): Promise<void> 
 		return;
 	}
 
+	// Fail loudly on the placeholder sender. Resend would reject it with a 403
+	// that surfaces as a generic "could not send" — this says what to fix.
+	if (from === PLACEHOLDER_FROM) {
+		console.error(
+			'[auth] AUTH_FROM_EMAIL is not set. Resend cannot send from the placeholder ' +
+				'noreply@infiltration.local (.local is a reserved TLD and can never be verified). ' +
+				'Set AUTH_FROM_EMAIL to an address on a domain verified in your Resend account.'
+		);
+		throw new Error('AUTH_FROM_EMAIL is not configured');
+	}
+
 	const res = await fetch('https://api.resend.com/emails', {
 		method: 'POST',
 		headers: {
-			Authorization: `Bearer ${RESEND_API_KEY}`,
+			Authorization: `Bearer ${apiKey}`,
 			'Content-Type': 'application/json'
 		},
 		body: JSON.stringify({
-			from: FROM_EMAIL,
+			from,
 			to: email,
 			subject: 'Your Infiltration login link',
 			text: `Click to sign in to Infiltration:\n\n${link}\n\nThis link expires in 15 minutes. If you didn't request it, ignore this email.`,

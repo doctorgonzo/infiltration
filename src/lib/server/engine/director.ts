@@ -13,30 +13,7 @@ import type { GameLogEntry, Character, GameState, EncounterEntry, NPC, Item } fr
 import { applyLevelUp } from '$lib/progression';
 import { resolveModelForCharacter, romanceAccess, recordRomanceTurn, costForUsage, recordCloudCost, isOwnerCharacter, isElevatedCharacter, ensureCheatAccess, type NarrationModel } from '$lib/server/entitlements';
 import { getCharacterOwner } from '$lib/server/ownership';
-import { env } from '$env/dynamic/private';
-import { readFileSync } from 'fs';
-import { join } from 'path';
-
-// SvelteKit's $env/dynamic/private only loads .env in `vite dev`; the adapter-node
-// production build (`npm run start`) does NOT, and HMR can drop vars too. So every
-// env lookup falls back to parsing .env off disk directly (parsed once, cached).
-let _dotenvCache: Record<string, string> | null = null;
-function readDotenv(): Record<string, string> {
-	if (_dotenvCache) return _dotenvCache;
-	const out: Record<string, string> = {};
-	try {
-		const file = readFileSync(join(process.cwd(), '.env'), 'utf8');
-		for (const line of file.split('\n')) {
-			const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
-			if (m) out[m[1]] = m[2].trim();
-		}
-	} catch {}
-	_dotenvCache = out;
-	return out;
-}
-function envVar(name: string): string {
-	return (env as any)[name] || process.env[name] || readDotenv()[name] || '';
-}
+import { envVar } from '$lib/server/env';
 
 function getApiKey(): string {
 	const key = envVar('ANTHROPIC_API_KEY');

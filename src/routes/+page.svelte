@@ -25,6 +25,7 @@
 	let loginEmail = $state('');
 	let loginSending = $state(false);
 	let loginSent = $state(false);
+	let loginDevMode = $state(false);
 	let loginError = $state('');
 	// Dev-only instant login (skips the magic-link round-trip while testing).
 	let devEmail = $state('doc@example.com');
@@ -611,6 +612,7 @@
 			});
 			const data = await res.json();
 			if (!res.ok) { loginError = data.error || 'Could not send the link.'; return; }
+			loginDevMode = !!data.devMode;
 			loginSent = true;
 		} catch {
 			loginError = 'Network error. Try again.';
@@ -1160,8 +1162,13 @@
 		<div class="join-form">
 			{#if loginSent}
 				<div class="login-sent">
-					<p class="login-sent-title">📨 CHECK YOUR EMAIL</p>
-					<p class="login-sent-sub">We sent a login link to <strong>{loginEmail}</strong>. Click it to enter Madison. The link expires in 15 minutes.</p>
+					{#if loginDevMode}
+						<p class="login-sent-title">🛠️ DEV MODE — NO EMAIL SENT</p>
+						<p class="login-sent-sub">No email provider is configured, so the login link for <strong>{loginEmail}</strong> was printed to the <strong>server console</strong>. Copy it from there. Set <code>RESEND_API_KEY</code> and <code>AUTH_FROM_EMAIL</code> to send real mail.</p>
+					{:else}
+						<p class="login-sent-title">📨 CHECK YOUR EMAIL</p>
+						<p class="login-sent-sub">We sent a login link to <strong>{loginEmail}</strong>. Click it to enter Madison. The link expires in 15 minutes.</p>
+					{/if}
 					<button class="switch-player-button" onclick={() => { loginSent = false; }}>USE A DIFFERENT EMAIL</button>
 				</div>
 			{:else}
