@@ -5,7 +5,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { createMagicToken, isValidEmail } from '$lib/server/auth';
-import { sendMagicLink, mailConfigured } from '$lib/server/auth/email';
+import { sendMagicLink, mailConfigured, MailSendError } from '$lib/server/auth/email';
 
 export const POST: RequestHandler = async ({ request, url }) => {
 	const body = await request.json().catch(() => ({}));
@@ -19,8 +19,20 @@ export const POST: RequestHandler = async ({ request, url }) => {
 	const link = `${url.origin}/api/auth/verify?token=${token}`;
 	try {
 		await sendMagicLink(email, link);
-	} catch {
-		return json({ error: 'Could not send the login email. Try again.' }, { status: 502 });
+	} catch (err) {
+		// Don't tell people to retry something that cannot succeed. A permanent
+		// failure is a server misconfiguration (500); a transient one is the
+		// upstream provider (502). Neither reveals which address has an account.
+		const permanent = err instanceof MailSendError && err.permanent;
+		return json(
+			{
+				error: permanent
+					? 'Login email is broken on our end, and trying again will not help. Please let Doc know.'
+					: 'Could not send the login email. Try again in a moment.',
+				retryable: !permanent
+			},
+			{ status: permanent ? 500 : 502 }
+		);
 	}
 
 	// Always report success — don't reveal whether the address has an account.

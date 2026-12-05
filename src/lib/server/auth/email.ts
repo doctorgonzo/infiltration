@@ -9,6 +9,19 @@
 
 import { envVar } from '$lib/server/env';
 
+/**
+ * A magic link that could not be sent. `permanent` means retrying is pointless:
+ * the cause is our own configuration, so every attempt fails identically.
+ */
+export class MailSendError extends Error {
+	readonly permanent: boolean;
+	constructor(message: string, permanent: boolean) {
+		super(message);
+		this.name = 'MailSendError';
+		this.permanent = permanent;
+	}
+}
+
 // Reserved-TLD placeholder: Resend can never verify this domain, so a
 // send attempt from it is rejected (403) rather than merely undelivered.
 const PLACEHOLDER_FROM = 'Infiltration <noreply@infiltration.local>';
@@ -39,7 +52,7 @@ export async function sendMagicLink(email: string, link: string): Promise<void> 
 				'noreply@infiltration.local (.local is a reserved TLD and can never be verified). ' +
 				'Set AUTH_FROM_EMAIL to an address on a domain verified in your Resend account.'
 		);
-		throw new Error('AUTH_FROM_EMAIL is not configured');
+		throw new MailSendError('AUTH_FROM_EMAIL is not configured', true);
 	}
 
 	const res = await fetch('https://api.resend.com/emails', {
@@ -57,11 +70,21 @@ export async function sendMagicLink(email: string, link: string): Promise<void> 
 <p><a href="${link}">${link}</a></p>
 <p style="color:#888;font-size:13px">This link expires in 15 minutes. If you didn't request it, ignore this email.</p>`
 		})
+	}).catch((err) => {
+		// Never reached Resend at all (DNS, TLS, timeout) — worth another attempt.
+		console.error(`[auth] could not reach Resend: ${err instanceof Error ? err.message : err}`);
+		throw new MailSendError('Could not reach the email provider', false);
 	});
 
 	if (!res.ok) {
 		const detail = await res.text().catch(() => '');
 		console.error(`[auth] Resend send failed (${res.status}): ${detail}`);
-		throw new Error('Failed to send login email');
+		// A 4xx is our own configuration — bad key, unverified sender domain,
+		// malformed payload — and will fail the same way every time. 408 and 429
+		// are back-pressure and 5xx is Resend being unwell, so both are transient.
+		// The detail stays in the log and never goes out in the response.
+		const permanent =
+			res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
+		throw new MailSendError(`Resend rejected the send (${res.status})`, permanent);
 	}
 }
