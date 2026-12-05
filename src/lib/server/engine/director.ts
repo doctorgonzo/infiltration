@@ -62,6 +62,16 @@ type NormalizedResponse = { content: any[]; stop_reason: string; usage?: any };
 //
 // tool_use and text carry everything the loop actually reads, so dropping
 // thinking costs us reasoning continuity between rounds, nothing functional.
+// Tools whose result is random, so repeating one with identical input is
+// legitimate play (two attacks, two rolls) and an identical RESULT is
+// coincidence. These never count as a wasted repeat.
+const RANDOM_TOOLS = new Set(['roll_dice', 'skill_check', 'attack', 'stealth_check']);
+
+// Rounds a single action may take. Was previously expressed as
+// `messages.length > 14`, which actually allowed 7 rounds while its comment
+// claimed 5 — this counts rounds directly so the limit says what it means.
+const MAX_ROUNDS = 7;
+
 function replayable(content: any[]): any[] {
 	const kept = (content ?? []).filter(
 		(b: any) => b?.type !== 'thinking' && b?.type !== 'redacted_thinking'
@@ -3048,6 +3058,9 @@ Pick a couple, not all of them. Land the final sentence INSIDE The Rigby — Chr
 		let actionCostUsd = 0;
 		let actionTokensIn = 0;
 		let actionTokensOut = 0;
+		// Every non-random tool call this action has made, as input=>result. A round
+		// that reproduces only pairs already in here changed nothing and is a loop.
+		const executedSignatures = new Set<string>();
 
 		while (continueLoop) {
 			roundNumber++;
@@ -3201,9 +3214,13 @@ Pick a couple, not all of them. Land the final sentence INSIDE The Rigby — Chr
 
 				// Execute tools and collect results
 				const toolResults: any[] = [];
+				const roundSignatures: string[] = [];
+				let sawRandomTool = false;
 				for (const toolBlock of toolUseBlocks) {
 					const result = await executeTool(toolBlock.name, toolBlock.input, state, playerId);
 					console.log(`[director]   ✅ ${toolBlock.name} → ${result.substring(0, 150)}`);
+					if (RANDOM_TOOLS.has(toolBlock.name)) sawRandomTool = true;
+					else roundSignatures.push(`${toolBlock.name}:${JSON.stringify(toolBlock.input)}=>${result}`);
 
 					// Log dice rolls with human-readable text (skip if tool returned an error)
 					if ((toolBlock.name === 'roll_dice' || toolBlock.name === 'skill_check' || toolBlock.name === 'attack') && !result.includes('"error"')) {
@@ -3321,6 +3338,22 @@ Pick a couple, not all of them. Land the final sentence INSIDE The Rigby — Chr
 					continueLoop = false;
 				}
 
+				// The Director sometimes re-issues byte-identical calls across rounds —
+				// observed: the same no-op modify_relationship twice, oldScore 20 to
+				// newScore 20 both times — spending a full round to change nothing. If
+				// every non-random call this round reproduced an input=>result pair we
+				// already have, there was no progress, so stop. The calls still ran:
+				// this only ends the loop, it never skips a tool or its side effects.
+				const madeProgress =
+					sawRandomTool || roundSignatures.some((sig) => !executedSignatures.has(sig));
+				for (const sig of roundSignatures) executedSignatures.add(sig);
+				if (!madeProgress && roundSignatures.length > 0) {
+					console.log(
+						`[director]   🛑 Round ${roundNumber} repeated only calls already made this action — stopping loop`
+					);
+					continueLoop = false;
+				}
+
 				// Continue the conversation with tool results
 				messages.push({ role: 'user', content: toolResults });
 			} else {
@@ -3353,8 +3386,12 @@ Pick a couple, not all of them. Land the final sentence INSIDE The Rigby — Chr
 				}
 			}
 
-			// Safety: max 5 tool-call rounds per action
-			if (messages.length > 14) {
+			// Safety net behind the no-progress check above. Equivalent to the old
+			// `messages.length > 14` (1 + 2 per round), just stated as rounds.
+			if (roundNumber >= MAX_ROUNDS) {
+				if (continueLoop) {
+					console.log(`[director]   ⛔ Round cap (${MAX_ROUNDS}) reached — ending action`);
+				}
 				continueLoop = false;
 			}
 		}
