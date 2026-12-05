@@ -87,4 +87,11 @@ export async function sendMagicLink(email: string, link: string): Promise<void> 
 			res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
 		throw new MailSendError(`Resend rejected the send (${res.status})`, permanent);
 	}
+
+	// Success is otherwise silent, which makes "it worked" indistinguishable from
+	// "nobody tried" when reading the logs. Resend's id lets you find the message
+	// in its dashboard. The link itself is deliberately NOT logged: it is a
+	// bearer credential, and anyone who could read the log could sign in as them.
+	const sent = (await res.json().catch(() => ({}))) as { id?: string };
+	console.log(`[auth] login email sent to ${email} (Resend id: ${sent.id ?? 'none returned'})`);
 }
