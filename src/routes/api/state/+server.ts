@@ -8,7 +8,8 @@ import type { RequestHandler } from './$types';
 import { getState, getCharacter, getActivePlayerCount, touchCharacter, decayInebriation, saveState } from '$lib/server/engine/state';
 import { syncAdvancement } from '$lib/progression';
 import { userOwnsCharacter } from '$lib/server/ownership';
-import { ensureCheatAccess } from '$lib/server/entitlements';
+import { ensureCheatAccess, checkActionAllowance } from '$lib/server/entitlements';
+import { romanceEngineEnabled } from '$lib/server/env';
 
 export const GET: RequestHandler = async ({ url, locals }) => {
 	const playerId = url.searchParams.get('playerId');
@@ -101,7 +102,23 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 		? 0
 		: Math.max(1, Math.ceil((100 - state.invasionLevel) / dailyBump));
 
+	// Action allowance rides along with state so the HUD meter stays live
+	// without a second request. Infinity doesn't survive JSON, so uncapped
+	// accounts (owner/moderator) report cap and remaining as null.
+	const a = locals.user ? checkActionAllowance(locals.user.id) : null;
+	const allowance = a
+		? {
+				tier: a.tier,
+				used: a.used,
+				cap: Number.isFinite(a.cap) ? a.cap : null,
+				remaining: Number.isFinite(a.remaining) ? a.remaining : null
+			}
+		: null;
+
 	return json({
+		allowance,
+		// Off by default — the client hides /start, /end and any romance promise.
+		romanceEnabled: romanceEngineEnabled(),
 		worldTime: state.worldTime,
 		dayNumber: state.dayNumber,
 		invasionLevel: state.invasionLevel,

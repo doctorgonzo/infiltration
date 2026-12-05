@@ -34,10 +34,10 @@
 	// Plan catalog mirrors the server's TIERS (entitlements.ts) but lives here
 	// because that module is server-only (it imports the DB). Keep in sync.
 	const PLANS = [
-		{ tier: 'adventurer', label: 'Adventurer', price: 5, moves: '500 moves / mo', director: 'Standard Director', perk: 'Unlimited romance' },
-		{ tier: 'hero', label: 'Hero', price: 15, moves: '800 moves / mo', director: 'Smarter Director', perk: 'Unlimited romance' },
-		{ tier: 'champion', label: 'Champion', price: 25, moves: '1,500 moves / mo', director: 'Smarter Director', perk: 'Unlimited romance' },
-		{ tier: 'legend', label: 'Legend', price: 100, moves: '3,500 moves / mo', director: 'The best Director', perk: 'Unlimited romance' }
+		{ tier: 'adventurer', label: 'Adventurer', price: 5, moves: '500 moves / mo', director: 'Standard Director', perk: 'Never throttled by the budget cap' },
+		{ tier: 'hero', label: 'Hero', price: 15, moves: '800 moves / mo', director: 'Smarter Director', perk: 'Never throttled by the budget cap' },
+		{ tier: 'champion', label: 'Champion', price: 25, moves: '1,500 moves / mo', director: 'Smarter Director', perk: 'Never throttled by the budget cap' },
+		{ tier: 'legend', label: 'Legend', price: 100, moves: '3,500 moves / mo', director: 'The best Director', perk: 'Never throttled by the budget cap' }
 	] as const;
 	const TIER_LABELS: Record<string, string> = {
 		free: 'Free', adventurer: 'Adventurer', hero: 'Hero', champion: 'Champion', legend: 'Legend',
@@ -212,6 +212,12 @@
 	let worldTime = $state<string>('');
 	let dayNumber = $state<number>(0);
 	let invasionLevel = $state<number>(0);
+	// Action allowance, refreshed by every /api/state poll (see the HUD meter).
+	// cap/remaining are null for uncapped accounts — Infinity can't cross JSON.
+	let allowance = $state<{ tier: string; used: number; cap: number | null; remaining: number | null } | null>(null);
+	// Whether this server has a romance engine at all. Default false, so nothing
+	// romance-related shows before the first /api/state reply says it exists.
+	let romanceEnabled = $state(false);
 	let daysToCollapse = $state<number | null>(null);
 	let gameOver = $state<{ result: 'won' | 'lost'; reason: string; invasionAtEnd: number; dayAtEnd: number } | null>(null);
 	let quests = $state<Array<{id: string; name: string; description: string; status: string; objectives: Array<{description: string; complete: boolean}>}>>([]);
@@ -463,8 +469,6 @@
 		{ command: '/pickup', label: 'Pick Up', description: 'Grab an item', category: 'action' },
 		{ command: '/inventory', label: 'Inventory', description: 'Check your inventory', category: 'info' },
 		{ command: '/stats', label: 'Stats', description: 'View character sheet', category: 'info' },
-		{ command: '/start', label: 'Start Scene', description: 'Enter romance mode', category: 'info' },
-		{ command: '/end', label: 'End Scene', description: 'Exit romance mode', category: 'info' },
 		{ command: '/party', label: 'Party', description: 'Show party info', category: 'info' },
 		{ command: '/party create', label: 'Create Party', description: 'Form a new party', category: 'info' },
 		{ command: '/party invite', label: 'Invite', description: 'Invite a player to your party', category: 'info' },
@@ -482,6 +486,14 @@
 
 	let allCommands = $derived.by(() => {
 		const cmds: SlashCommand[] = [...BASE_COMMANDS];
+		// Private scenes need the romance engine, which is off unless the server
+		// says otherwise. Don't list commands that answer "that's disabled".
+		if (romanceEnabled) {
+			cmds.push(
+				{ command: '/start', label: 'Start Scene', description: 'Enter romance mode', category: 'info' },
+				{ command: '/end', label: 'End Scene', description: 'Exit romance mode', category: 'info' }
+			);
+		}
 		// Cheat menu — only listed once unlocked via /admin <secret>. The commands
 		// still work server-side regardless; this just controls visibility.
 		if (character?.isAdmin) {
@@ -968,6 +980,8 @@
 			if (data.worldTime) worldTime = data.worldTime;
 			if (data.dayNumber != null) dayNumber = data.dayNumber;
 			if (data.invasionLevel != null) invasionLevel = data.invasionLevel;
+			if (data.allowance !== undefined) allowance = data.allowance;
+			if (data.romanceEnabled != null) romanceEnabled = data.romanceEnabled;
 			if (data.daysToCollapse != null) daysToCollapse = data.daysToCollapse;
 			gameOver = data.gameOver ?? null;
 			if (data.character) {
@@ -1706,6 +1720,40 @@
 					{/if}
 				</div>
 
+				<!-- Moves Remaining -->
+				{#if allowance}
+					<div
+						class="moves-block"
+						class:crit={allowance.remaining !== null && allowance.remaining <= 0}
+						class:warn={allowance.remaining !== null && allowance.remaining > 0 && allowance.remaining <= 10}
+					>
+						<div class="moves-label">
+							<span>MOVES LEFT</span>
+							<span class="moves-count">
+								{#if allowance.cap === null}&infin;{:else}{(allowance.remaining ?? 0).toLocaleString()}{/if}
+							</span>
+						</div>
+						{#if allowance.cap !== null}
+							<!-- Bar drains as moves are spent, so empty reads as empty. -->
+							<div class="moves-bar">
+								<div
+									class="moves-fill"
+									style="width: {Math.max(0, Math.min(100, ((allowance.remaining ?? 0) / allowance.cap) * 100))}%"
+								></div>
+							</div>
+							<div class="moves-eta">
+								{#if allowance.remaining !== null && allowance.remaining <= 0}
+									<a href="/pricing">Out of moves &mdash; upgrade</a>
+								{:else}
+									{allowance.used.toLocaleString()}/{allowance.cap.toLocaleString()} used &middot; <a href="/account">account</a>
+								{/if}
+							</div>
+						{:else}
+							<div class="moves-eta">{allowance.tier} &middot; uncapped</div>
+						{/if}
+					</div>
+				{/if}
+
 				<!-- Character Header -->
 				<div class="char-header">
 					<h2 class="char-name">{character.name}</h2>
@@ -2093,7 +2141,7 @@
 		<h1 class="pricing-title">CHOOSE YOUR PLAN</h1>
 		<p class="pricing-sub">
 			You're on <strong>{TIER_LABELS[authUser?.tier ?? 'free']}</strong>. Upgrade for more moves each
-			month, a smarter Director, and unlimited romance.
+			month and a smarter Director.{#if romanceEnabled} Paid plans unlock romance in full.{/if}
 		</p>
 
 		{#if billingError}
@@ -3827,6 +3875,62 @@
 		0%, 100% { opacity: 1; }
 		50% { opacity: 0.55; }
 	}
+
+	.moves-block {
+		padding: 0.5rem 0.6rem;
+		margin-bottom: 0.75rem;
+		border: 1px solid var(--green-dark);
+		border-radius: 3px;
+		background: var(--bg-input);
+	}
+	.moves-block.warn { border-color: var(--amber-dim); }
+	.moves-block.crit { border-color: var(--red-dim); }
+
+	.moves-label {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		font-family: var(--font-mono);
+		font-size: 0.6rem;
+		letter-spacing: 0.18em;
+		color: var(--green-dim);
+		margin-bottom: 0.3rem;
+	}
+	.moves-count {
+		font-size: 1.1rem;
+		font-weight: 700;
+		color: var(--green);
+		letter-spacing: 0;
+	}
+	.moves-block.warn .moves-count { color: var(--amber); }
+	.moves-block.crit .moves-count { color: var(--red); }
+
+	.moves-bar {
+		height: 6px;
+		background: var(--bg-dark);
+		border-radius: 3px;
+		overflow: hidden;
+	}
+	.moves-fill {
+		height: 100%;
+		background: var(--green-dim);
+		transition: width 0.4s ease;
+	}
+	.moves-block.warn .moves-fill { background: var(--amber); }
+	.moves-block.crit .moves-fill {
+		background: var(--red);
+		animation: invasion-pulse 1.6s ease-in-out infinite;
+	}
+
+	.moves-eta {
+		margin-top: 0.3rem;
+		font-size: 0.6rem;
+		color: var(--gray);
+		letter-spacing: 0.04em;
+	}
+	.moves-eta a { color: var(--green-dim); text-decoration: none; }
+	.moves-eta a:hover { color: var(--green); text-decoration: underline; }
+	.moves-block.crit .moves-eta a { color: var(--red); }
 
 	.invasion-eta {
 		font-family: var(--font-mono);

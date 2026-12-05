@@ -13,7 +13,7 @@ import type { GameLogEntry, Character, GameState, EncounterEntry, NPC, Item } fr
 import { applyLevelUp } from '$lib/progression';
 import { resolveModelForCharacter, romanceAccess, recordRomanceTurn, costForUsage, recordCloudCost, isOwnerCharacter, isElevatedCharacter, ensureCheatAccess, ENFORCEMENT_MODEL, type NarrationModel } from '$lib/server/entitlements';
 import { getCharacterOwner } from '$lib/server/ownership';
-import { envVar } from '$lib/server/env';
+import { envVar, romanceEngineEnabled } from '$lib/server/env';
 
 function getApiKey(): string {
 	const key = envVar('ANTHROPIC_API_KEY');
@@ -34,6 +34,7 @@ function getDirectorBackend(): 'cloud' | 'local' | 'agentrouter' {
 function getLocalDirectorModel(): string {
 	return envVar('LOCAL_DIRECTOR_MODEL') || 'qwen2.5:32b-instruct';
 }
+
 function getAgentRouterModel(): string {
 	return envVar('AGENTROUTER_MODEL') || 'claude-opus-4-6';
 }
@@ -451,7 +452,20 @@ function checkForEncounter(state: GameState, locationType: string, dangerLevel: 
 	return null;
 }
 
-const TOOLS = [
+// The Director's tool list, minus anything the server can't actually run.
+// Memoized: it is identical for the life of the process, and it sits inside
+// the 1h-cached prefix, so it must not vary between requests.
+let _activeTools: any[] | null = null;
+function activeTools(): any[] {
+	if (_activeTools === null) {
+		_activeTools = romanceEngineEnabled()
+			? TOOLS
+			: TOOLS.filter((t) => t.name !== 'start_romance');
+	}
+	return _activeTools;
+}
+
+const TOOLS: any[] = [
 	{
 		name: 'roll_dice',
 		description: 'Roll dice using standard notation for any random outcome.',
@@ -1841,7 +1855,30 @@ function formatNPCs(state: GameState, playerLocationId?: string): string {
 // dynamic game state, the Anthropic prompt cache can reuse it for
 // every request within the 5-minute TTL window. Combat/stealth/survival
 // rules are always included so the string never changes.
-const STATIC_RULES: string = [
+// Lazy + memoized rather than joined at module load: the romance line depends
+// on ROMANCE_ENGINE, and reading env at module load is how the mail key got
+// missed (see lib/server/env.ts). First request resolves it, then it's fixed.
+let _staticRules: string | null = null;
+function staticRules(): string {
+	if (_staticRules === null) {
+		_staticRules = STATIC_RULE_PARTS.map((line) =>
+			line === ROMANCE_RULE_SLOT
+				? romanceEngineEnabled() ? ROMANCE_RULE_ON : ROMANCE_RULE_OFF
+				: line
+		).join('\n');
+	}
+	return _staticRules;
+}
+
+const ROMANCE_RULE_SLOT = '\u0000ROMANCE_RULE';
+const ROMANCE_RULE_ON =
+	'ROMANCE: On ANY romantic/sexual advance, call start_romance IMMEDIATELY. Do not write the scene, refuse, or fade to black. A separate engine handles it.';
+// No engine to hand off to, and no start_romance tool in the list — so say what
+// to do instead, or the Director stalls looking for a tool that isn't there.
+const ROMANCE_RULE_OFF =
+	'ROMANCE: there is no separate romance engine on this server and no start_romance tool. Handle attraction yourself as ordinary narration: flirtation, tension and chemistry are all fair game, but keep it non-explicit and cut away before anything graphic. Never claim a private scene is starting.';
+
+const STATIC_RULE_PARTS: string[] = [
 	'You are the Game Director for INFILTRATION, a d20 Modern text adventure set in Madison, Wisconsin. Robots from the future (or possibly aliens from another dimension) are infiltrating the city by replacing its residents.',
 	'',
 	'TONE: Darkly funny. Think Shaun of the Dead meets Invasion of the Body Snatchers meets a Midwestern sensibility. The horror is real but the humor comes from how absurdly mundane everything is on the surface. Wisconsin references are encouraged. The infiltrators\' greatest weakness is that they can\'t handle genuine human weirdness.',
@@ -1889,7 +1926,7 @@ const STATIC_RULES: string = [
 	'COMBAT: spawn_enemy for each enemy → start_combat with IDs → attack tool for all attacks (auto-tracks HP). XP auto-awarded on kill.',
 	'ENCOUNTERS: When move result has "encounter" field, enemies are ALREADY SPAWNED (IDs in encounter.spawnedEnemyIds) — call start_combat, do NOT re-spawn.',
 	'',
-	'ROMANCE: On ANY romantic/sexual advance, call start_romance IMMEDIATELY. Do not write the scene, refuse, or fade to black. A separate engine handles it.',
+	ROMANCE_RULE_SLOT,
 	'',
 	'XP: Kill → enemy xpValue. Quest objective → 50-100. Clever solution → 25-50. Skill check → 10-25. Level up every 1000 XP.',
 	'NPC RELATIONSHIPS: Call modify_relationship after meaningful interactions. Score drives attitude automatically (hostile <-50, suspicious -50 to -10, neutral -10 to 20, friendly >20).',
@@ -1902,7 +1939,7 @@ const STATIC_RULES: string = [
 	'When an enemy dies, the system auto-rolls a loot drop and announces it to the player. Do NOT add items to inventory — just narrate what falls from the corpse. The player must explicitly "loot" or "pick up" to get items.',
 	'',
 	'Roll dice for uncertain outcomes. Keep it moving. Make it FUN.'
-].join('\n');
+];
 
 // ── Combat Rules (injected ONLY when combat is active or imminent) ──────
 // The bulk of the d20 combat math only matters in a fight, which is a minority
@@ -2462,6 +2499,16 @@ export async function processAction(
 			}];
 		}
 
+		// Off entirely — check before the teaser gate, so a free player isn't told
+		// they're out of something nobody can have.
+		if (!romanceEngineEnabled()) {
+			return [{
+				timestamp: new Date().toISOString(),
+				type: 'system',
+				text: 'Private scenes are disabled on this server. Play it out with the Director instead — flirt in the open and see where it goes.'
+			}];
+		}
+
 		// Teaser gate — free tier runs out of romance turns.
 		const startLock = romanceTeaserLock(ownerId, character, playerId);
 		if (startLock) return startLock;
@@ -2664,7 +2711,7 @@ export async function processAction(
 	// ── Romance mode routing ─────────────────────────
 	// Auto-start: if the action is explicitly sexual and romance mode isn't active,
 	// try to auto-route to the romance engine instead of letting Claude refuse.
-	if (!character.romanceMode) {
+	if (!character.romanceMode && romanceEngineEnabled()) {
 		// Strip idiomatic/exclamatory "fuck" so "fuck it", "what the fuck", etc.
 		// don't false-trigger romance. Genuine advances ("fuck her") survive
 		// because a bare "fuck" with no idiom prefix/suffix is left intact.
@@ -3067,8 +3114,9 @@ Pick a couple, not all of them. Land the final sentence INSIDE The Rigby — Chr
 			// Build tools array with cache_control on the last tool.
 			// 1h TTL: tools never change, so this prefix stays warm across a whole
 			// play session even with multi-minute gaps between turns.
-			const toolsWithCache = TOOLS.map((t, i) =>
-				i === TOOLS.length - 1 ? { ...t, cache_control: { type: 'ephemeral', ttl: '1h' } } : t
+			const tools = activeTools();
+			const toolsWithCache = tools.map((t, i) =>
+				i === tools.length - 1 ? { ...t, cache_control: { type: 'ephemeral', ttl: '1h' } } : t
 			);
 
 			// Recomputed each round so tool mutations (movement, HP, etc.) are reflected.
@@ -3093,7 +3141,7 @@ Pick a couple, not all of them. Land the final sentence INSIDE The Rigby — Chr
 			try {
 				data = await callDirectorLLM({
 					system: [
-						{ type: 'text', text: STATIC_RULES, cache_control: { type: 'ephemeral', ttl: '1h' } },
+						{ type: 'text', text: staticRules(), cache_control: { type: 'ephemeral', ttl: '1h' } },
 						{ type: 'text', text: dynamicSlow, cache_control: { type: 'ephemeral', ttl: '1h' } },
 						{ type: 'text', text: dynamicFast },
 						...(includeCombatRules ? [{ type: 'text', text: COMBAT_RULES }] : [])
@@ -3441,6 +3489,10 @@ function ollamaAuthHeaders(): Record<string, string> {
 }
 
 async function isOllamaReachable(timeoutMs = 3000): Promise<boolean> {
+	// Switched off: report unreachable without touching the network. Every
+	// caller already degrades gracefully from here, which is also how a
+	// character saved mid-scene gets released back to the main Director.
+	if (!romanceEngineEnabled()) return false;
 	try {
 		const probe = await fetch(getOllamaUrl().replace('/v1/chat/completions', '/v1/models'), {
 			method: 'GET',

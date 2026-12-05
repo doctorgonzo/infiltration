@@ -61,6 +61,26 @@ LOCAL_DIRECTOR_MODEL=infiltration-director
 OLLAMA_URL=https://example.trycloudflare.com/v1/chat/completions
 ```
 
+### Romance engine (off by default)
+
+The private-scene path (`/start`, the Director's `start_romance` tool, and the
+explicit-action auto-route) runs on a self-hosted uncensored model via
+`OLLAMA_URL`. It is **disabled unless you set `ROMANCE_ENGINE=on`**:
+
+```sh
+ROMANCE_ENGINE=on
+OLLAMA_URL=http://127.0.0.1:11434/v1/chat/completions
+```
+
+With it off, the server never probes Ollama, never offers the `start_romance`
+tool, drops `/start` and `/end` from the command palette, and hides romance from
+the pricing and account pages. The Director is told to handle attraction as
+ordinary non-explicit narration instead. A character saved mid-scene is released
+back to the main Director on their next turn.
+
+Note that `DIRECTOR_BACKEND=local` is a separate setting — it points the *main*
+Director at Ollama and is unaffected by `ROMANCE_ENGINE`.
+
 For Anthropic:
 
 ```sh

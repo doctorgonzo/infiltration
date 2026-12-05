@@ -36,3 +36,12 @@ function readDotenv(): Record<string, string> {
 export function envVar(name: string): string {
 	return (env as any)[name] || process.env[name] || readDotenv()[name] || '';
 }
+
+// ── Romance engine: OFF unless explicitly switched on ──────
+// The romance path runs on a self-hosted Ollama model that is no longer
+// deployed, so the default is off: opt in with ROMANCE_ENGINE=on and an
+// OLLAMA_URL that answers. While off, the server never probes for Ollama,
+// never offers the start_romance tool, and never advertises the feature.
+export function romanceEngineEnabled(): boolean {
+	return envVar('ROMANCE_ENGINE').trim().toLowerCase() === 'on';
+}
