@@ -50,6 +50,27 @@ type DirectorRequest = {
 };
 type NormalizedResponse = { content: any[]; stop_reason: string; usage?: any };
 
+// Strip thinking blocks before replaying an assistant turn in `messages`.
+//
+// From Claude 5.5 on, thinking is on by default and each thinking block is
+// cryptographically bound to the model AND the conversation that produced it.
+// This loop violates both bindings by design: enforcement rounds run on
+// ENFORCEMENT_MODEL while narration runs on the player's tier model, and the
+// enforcement path injects a synthetic user turn. Replaying a thinking block
+// across either of those gets a 400 — "Invalid `signature` in `thinking`
+// block. The block is bound to a different conversation."
+//
+// tool_use and text carry everything the loop actually reads, so dropping
+// thinking costs us reasoning continuity between rounds, nothing functional.
+function replayable(content: any[]): any[] {
+	const kept = (content ?? []).filter(
+		(b: any) => b?.type !== 'thinking' && b?.type !== 'redacted_thinking'
+	);
+	// An assistant turn with empty content is itself a 400. Both call sites only
+	// run when a tool_use or text block exists, so this is belt-and-braces.
+	return kept.length > 0 ? kept : [{ type: 'text', text: '...' }];
+}
+
 async function callDirectorLLM(req: DirectorRequest): Promise<NormalizedResponse> {
 	const backend = getDirectorBackend();
 	if (backend === 'local') return callLocalDirector(req);
@@ -3175,8 +3196,8 @@ Pick a couple, not all of them. Land the final sentence INSIDE The Rigby — Chr
 
 			// Execute any tool calls
 			if (toolUseBlocks.length > 0) {
-				// Add assistant message with all content
-				messages.push({ role: 'assistant', content: assistantContent });
+				// Add assistant message with all content (minus thinking — see replayable)
+				messages.push({ role: 'assistant', content: replayable(assistantContent) });
 
 				// Execute tools and collect results
 				const toolResults: any[] = [];
@@ -3323,7 +3344,7 @@ Pick a couple, not all of them. Land the final sentence INSIDE The Rigby — Chr
 					console.log(`[director]   ⚠️ ENFORCEMENT TRIGGERED — Director narrated state changes without tools`);
 					console.log(`[director]   ⚠️ Missing: ${enforcement.substring(0, 200)}`);
 					enforcementMode = true;  // Suppress text from correction rounds
-					messages.push({ role: 'assistant', content: assistantContent });
+					messages.push({ role: 'assistant', content: replayable(assistantContent) });
 					messages.push({ role: 'user', content: enforcement });
 					// Loop continues — Director will call the missing tools
 				} else {
