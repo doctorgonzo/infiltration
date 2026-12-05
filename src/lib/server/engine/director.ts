@@ -11,7 +11,7 @@ import * as dice from './dice';
 import { ITEMS, ENCOUNTER_TABLES, NPC_CONNECTIONS, NIGHT_ENCOUNTERS, DRUNK_ENCOUNTERS, rollLootDrop, QUEST_NEEDLE, FINALE_QUEST, FINALE_PREREQ_QUESTS, FINALE_REQUIRED_ITEM, scaleBreachGuardian } from '$lib/server/world/madison';
 import type { GameLogEntry, Character, GameState, EncounterEntry, NPC, Item } from '$lib/types';
 import { applyLevelUp } from '$lib/progression';
-import { resolveModelForCharacter, romanceAccess, recordRomanceTurn, costForUsage, recordCloudCost, isOwnerCharacter, isElevatedCharacter, ensureCheatAccess, type NarrationModel } from '$lib/server/entitlements';
+import { resolveModelForCharacter, romanceAccess, recordRomanceTurn, costForUsage, recordCloudCost, isOwnerCharacter, isElevatedCharacter, ensureCheatAccess, ENFORCEMENT_MODEL, type NarrationModel } from '$lib/server/entitlements';
 import { getCharacterOwner } from '$lib/server/ownership';
 import { envVar } from '$lib/server/env';
 
@@ -59,9 +59,10 @@ async function callDirectorLLM(req: DirectorRequest): Promise<NormalizedResponse
 
 async function callCloudDirector(req: DirectorRequest): Promise<NormalizedResponse> {
 	const { system, messages, tools, enforcementMode, narrationModel } = req;
-	// Enforcement rounds always run on cheap Haiku; narration rides the player's
-	// tier-resolved model. effort is GA on Sonnet/Opus 4.6 but ERRORS on Haiku 4.5,
-	// so it's only sent when the resolved model actually carries one.
+	// Enforcement rounds always run on the cheap model; narration rides the
+	// player's tier-resolved model. effort is only sent when the resolved model
+	// carries one — the 5.5 models all accept it, but medium is already their
+	// default except on Sonnet 5.5, so sending it elsewhere would be a no-op.
 	const effort = enforcementMode ? undefined : narrationModel.effort;
 	const response = await fetch('https://api.anthropic.com/v1/messages', {
 		method: 'POST',
@@ -72,12 +73,19 @@ async function callCloudDirector(req: DirectorRequest): Promise<NormalizedRespon
 			'anthropic-beta': 'prompt-caching-2024-07-31'
 		},
 		body: JSON.stringify({
-			model: enforcementMode ? 'claude-haiku-4-5-20251001' : narrationModel.model,
-			max_tokens: 1024,
-			temperature: 0.8,
+			model: enforcementMode ? ENFORCEMENT_MODEL : narrationModel.model,
+			// The 5.5 models think by default and thinking tokens count against
+			// max_tokens, so 1024 risked truncating narration mid-sentence. This is a
+			// ceiling, not a spend commitment — unused headroom costs nothing.
+			max_tokens: 8192,
+			// No temperature: every 5.5 model rejects a non-default value with a 400.
+			// Narration variety now comes from the prompt, not from sampling.
 			system,
 			messages,
 			tools,
+			// Forced tool choice is gone on Opus/Sonnet 5.5 but RETAINED on Haiku 5.5,
+			// and enforcement rounds only ever run on ENFORCEMENT_MODEL, so this is
+			// still valid. Moving enforcement to a bigger model would 400 here.
 			...(enforcementMode ? { tool_choice: { type: 'any' as const } } : {}),
 			...(effort ? { output_config: { effort } } : {})
 		})
@@ -3080,7 +3088,7 @@ Pick a couple, not all of them. Land the final sentence INSIDE The Rigby — Chr
 				const uncached = data.usage.input_tokens;
 				console.log(`[director]   tokens — in: ${uncached}, out: ${data.usage.output_tokens}${cacheRead ? `, cache_hit: ${cacheRead}` : ''}${cacheCreate ? `, cache_write: ${cacheCreate}` : ''}`);
 				// Cost this round priced by the model that actually ran it.
-				const roundModelId = enforcementMode ? 'claude-haiku-4-5-20251001' : narrationModel.model;
+				const roundModelId = enforcementMode ? ENFORCEMENT_MODEL : narrationModel.model;
 				actionCostUsd += costForUsage(roundModelId, data.usage);
 				actionTokensIn += (uncached ?? 0) + cacheRead + cacheCreate;
 				actionTokensOut += data.usage.output_tokens ?? 0;

@@ -8,13 +8,20 @@
 import { getDb } from '$lib/server/db';
 import { getCharacterOwner } from '$lib/server/ownership';
 
-// The model the narration call uses. Effort is GA on Sonnet/Opus 4.6 and
-// CHEAPER than the default 'high'; it ERRORS on Haiku, so Haiku omits it.
+// The model the narration call uses. 'medium' effort is a genuine saving on
+// Sonnet 5.5, which defaults to 'high'. On Opus 5.5 and Haiku 5.5 medium is
+// ALREADY the default, so it's stated on Opus only to document intent and left
+// off Haiku entirely. (Unlike Haiku 4.5, Haiku 5.5 does accept effort.)
 export type NarrationModel = { model: string; effort?: 'medium' };
 
-const HAIKU: NarrationModel = { model: 'claude-haiku-4-5-20251001' };
-const SONNET: NarrationModel = { model: 'claude-sonnet-4-6', effort: 'medium' };
-const OPUS: NarrationModel = { model: 'claude-opus-4-6', effort: 'medium' };
+const HAIKU: NarrationModel = { model: 'claude-haiku-5-5' };
+const SONNET: NarrationModel = { model: 'claude-sonnet-5-5', effort: 'medium' };
+const OPUS: NarrationModel = { model: 'claude-opus-5-5', effort: 'medium' };
+
+// Enforcement/correction rounds always run on the cheap model regardless of the
+// player's tier. Exported so the Director's request and its cost accounting read
+// the same constant and can't drift apart.
+export const ENFORCEMENT_MODEL = 'claude-haiku-5-5';
 
 export type Tier = 'free' | 'adventurer' | 'hero' | 'champion' | 'legend';
 
@@ -46,9 +53,18 @@ function isTier(t: string): t is Tier {
 // zero — that compute isn't on our cloud bill.
 type ModelPrice = { in: number; out: number; cacheRead: number; cacheWrite: number };
 const PRICING: Record<string, ModelPrice> = {
+	// Current generation — what we route to today.
+	// NOTE: Haiku 5.5 is tiered. These are the <=100K-prompt rates; above that it
+	// bills 0.50/2.50, a 5x jump. Keep the Director's cached prefix under 100K.
+	'claude-haiku-5-5': { in: 0.1, out: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+	'claude-sonnet-5-5': { in: 2, out: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+	'claude-opus-5-5': { in: 4, out: 20, cacheRead: 0.2, cacheWrite: 5 },
+	// Previous generation, kept so historical usage rows still price correctly.
+	// Opus 4.6 was wrong here: it carried Claude 3 Opus's 15/75 and so overstated
+	// every Opus round by 3x, inflating the budget governor against owner play.
 	'claude-haiku-4-5-20251001': { in: 1, out: 5, cacheRead: 0.1, cacheWrite: 1.25 },
 	'claude-sonnet-4-6': { in: 3, out: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-	'claude-opus-4-6': { in: 15, out: 75, cacheRead: 1.5, cacheWrite: 18.75 }
+	'claude-opus-4-6': { in: 5, out: 25, cacheRead: 0.5, cacheWrite: 6.25 }
 };
 
 // Dollar cost of one LLM round, from an Anthropic-shaped usage object.
