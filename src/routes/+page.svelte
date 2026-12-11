@@ -126,6 +126,7 @@
 		modNotice = '';
 		modEmail = '';
 		loadModAccounts();
+		loadAdminCharacters();
 	}
 
 	async function grantMod() {
@@ -177,6 +178,81 @@
 			modError = 'Connection lost.';
 		} finally {
 			resetBusy = false;
+		}
+	}
+
+	// Owner stat editor — set any character's numbers directly.
+	interface AdminCharacter {
+		id: string; name: string; class: string; alive: boolean; owner: string | null;
+		level: number; xp: number; hp: number; maxHp: number; ac: number; initiative: number;
+		speed: number; actionPoints: number; wealth: number;
+		abilities: Record<string, number>;
+	}
+	const STAT_FIELDS = [
+		['level', 'LEVEL'], ['xp', 'XP'], ['hp', 'HP'], ['maxHp', 'MAX HP'], ['ac', 'AC'],
+		['initiative', 'INIT'], ['speed', 'SPEED'], ['actionPoints', 'ACTION PTS'], ['wealth', 'CASH $']
+	] as const;
+	const ABILITY_FIELDS = ['STR', 'DEX', 'CON', 'INT', 'WIS', 'CHA'] as const;
+	let adminCharacters = $state<AdminCharacter[]>([]);
+	let statCharId = $state('');
+	let statDraft = $state<Record<string, number>>({});
+	let statBusy = $state(false);
+
+	async function loadAdminCharacters() {
+		try {
+			const res = await fetch('/api/admin/characters');
+			const data = await res.json();
+			if (!res.ok) { modError = data.error || 'Could not load characters.'; return; }
+			adminCharacters = data.characters ?? [];
+			if (statCharId && !adminCharacters.some((c) => c.id === statCharId)) statCharId = '';
+			if (statCharId) pickStatCharacter(statCharId);
+		} catch {
+			modError = 'Connection lost.';
+		}
+	}
+
+	function pickStatCharacter(id: string) {
+		statCharId = id;
+		const c = adminCharacters.find((x) => x.id === id);
+		if (!c) { statDraft = {}; return; }
+		const draft: Record<string, number> = {};
+		for (const [key] of STAT_FIELDS) draft[key] = c[key];
+		for (const ab of ABILITY_FIELDS) draft[ab] = c.abilities[ab];
+		statDraft = draft;
+	}
+
+	async function saveStats() {
+		const c = adminCharacters.find((x) => x.id === statCharId);
+		if (!c || statBusy) return;
+		const blank = [...STAT_FIELDS.map(([k]) => k), ...ABILITY_FIELDS].find((k) => typeof statDraft[k] !== 'number');
+		if (blank) { modError = `Fill in ${blank} before saving.`; return; }
+		// Send only what changed, so a concurrent in-game change to other
+		// fields isn't overwritten with the stale values loaded here.
+		const changes: Record<string, unknown> = {};
+		const abilities: Record<string, number> = {};
+		for (const [key] of STAT_FIELDS) if (statDraft[key] !== c[key]) changes[key] = statDraft[key];
+		for (const ab of ABILITY_FIELDS) if (statDraft[ab] !== c.abilities[ab]) abilities[ab] = statDraft[ab];
+		if (Object.keys(abilities).length) changes.abilities = abilities;
+		if (!Object.keys(changes).length) { modNotice = 'Nothing changed.'; return; }
+
+		statBusy = true;
+		modError = '';
+		modNotice = '';
+		try {
+			const res = await fetch('/api/admin/characters', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ characterId: c.id, changes })
+			});
+			const data = await res.json();
+			if (!res.ok) { modError = data.error || 'Could not save stats.'; return; }
+			adminCharacters = adminCharacters.map((x) => (x.id === c.id ? data.character : x));
+			pickStatCharacter(c.id);
+			modNotice = `Saved ${c.name}'s stats.`;
+		} catch {
+			modError = 'Connection lost.';
+		} finally {
+			statBusy = false;
 		}
 	}
 
@@ -2151,6 +2227,49 @@
 			</button>
 		</div>
 
+		<div class="mod-list-header">— EDIT CHARACTER STATS —</div>
+		<p class="mod-reset-note">
+			Set any character's numbers directly. Saved as typed: no dice, no recalculation.
+		</p>
+		{#if adminCharacters.length === 0}
+			<div class="mod-empty">No characters in the world.</div>
+		{:else}
+			<select
+				class="mod-input stat-select"
+				value={statCharId}
+				onchange={(e) => pickStatCharacter((e.currentTarget as HTMLSelectElement).value)}
+				disabled={statBusy}
+			>
+				<option value="">— pick a character —</option>
+				{#each adminCharacters as c (c.id)}
+					<option value={c.id}>
+						{c.name} · L{c.level} {c.class}{c.alive ? '' : ' (dead)'}{c.owner ? ` · ${c.owner}` : ''}
+					</option>
+				{/each}
+			</select>
+			{#if statCharId}
+				<div class="stat-grid">
+					{#each STAT_FIELDS as [key, label] (key)}
+						<label class="stat-field">
+							<span>{label}</span>
+							<input class="mod-input" type="number" step="1" bind:value={statDraft[key]} disabled={statBusy} />
+						</label>
+					{/each}
+					{#each ABILITY_FIELDS as ab (ab)}
+						<label class="stat-field">
+							<span>{ab}</span>
+							<input class="mod-input" type="number" step="1" min="1" max="50" bind:value={statDraft[ab]} disabled={statBusy} />
+						</label>
+					{/each}
+				</div>
+				<div class="stat-actions">
+					<button class="mod-grant-btn" onclick={saveStats} disabled={statBusy}>
+						{statBusy ? 'SAVING…' : 'SAVE STATS'}
+					</button>
+				</div>
+			{/if}
+		{/if}
+
 		<div class="mod-list-header">— RESET WORLD —</div>
 		<p class="mod-reset-note">
 			Start the game over from the base state: every character, party, quest and the
@@ -3182,6 +3301,38 @@
 	.mod-revoke:disabled {
 		opacity: 0.4;
 		cursor: default;
+	}
+
+	.stat-select {
+		width: 100%;
+		margin-bottom: 0.85rem;
+	}
+
+	.stat-grid {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 0.6rem;
+	}
+
+	.stat-field {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		letter-spacing: 0.08em;
+		color: var(--green-dim);
+	}
+
+	.stat-field .mod-input {
+		min-width: 0;
+		padding: 0.45rem 0.6rem;
+	}
+
+	.stat-actions {
+		display: flex;
+		justify-content: flex-end;
+		margin: 0.85rem 0 1.5rem;
 	}
 
 	.mod-reset-note {
