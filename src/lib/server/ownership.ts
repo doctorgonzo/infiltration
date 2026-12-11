@@ -48,3 +48,8 @@ export function claimByPlayerName(userId: string, playerName: string): string[] 
 	}
 	return claimed;
 }
+
+// World reset: every character is gone, so every ownership link is stale.
+export function clearAllCharacterOwners(): number {
+	return getDb().prepare('DELETE FROM character_owners').run().changes;
+}

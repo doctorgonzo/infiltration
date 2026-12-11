@@ -62,6 +62,31 @@ export function getState(): GameState {
 }
 
 /**
+ * Throw away the whole world and start over from the Madison base state.
+ * Swaps memory and disk together — deleting world.json alone doesn't work,
+ * because the next save would write the in-memory world straight back.
+ * Every character is gone afterwards; accounts and billing (SQLite) are not
+ * touched, except character ownership, which the caller clears.
+ */
+export function resetWorld(): GameState {
+	_state = createInitialWorld();
+	_sessions.clear();
+	saveState();
+	console.log('[state] World reset to base state');
+
+	// Tell anyone still connected; their characters no longer exist.
+	const notice: GameLogEntry = {
+		timestamp: new Date().toISOString(),
+		type: 'system',
+		text: '═══ THE WORLD HAS BEEN RESET ═══\n\nEvery character is gone. Reload the page to start over.'
+	};
+	for (const listener of _listeners) {
+		try { listener(notice); } catch {}
+	}
+	return _state;
+}
+
+/**
  * Save state to disk (queued — no writes are lost)
  */
 export function saveState(): void {

@@ -180,6 +180,34 @@
 		}
 	}
 
+	// Owner world reset — wipe every character and start Madison over.
+	let worldResetConfirm = $state('');
+	let worldResetBusy = $state(false);
+
+	async function resetWorld() {
+		if (worldResetConfirm.trim() !== 'RESET' || worldResetBusy) return;
+		worldResetBusy = true;
+		modError = '';
+		modNotice = '';
+		try {
+			const res = await fetch('/api/admin/reset-world', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ confirm: 'RESET' })
+			});
+			const data = await res.json();
+			if (!res.ok) { modError = data.error || 'Could not reset the world.'; return; }
+			modNotice = `World reset. ${data.charactersRemoved} character(s) removed. Reloading…`;
+			worldResetConfirm = '';
+			localStorage.removeItem('infiltration_playerId');
+			setTimeout(() => location.reload(), 1500);
+		} catch {
+			modError = 'Connection lost.';
+		} finally {
+			worldResetBusy = false;
+		}
+	}
+
 	async function revokeMod(email: string) {
 		if (modBusy) return;
 		modBusy = true;
@@ -2120,6 +2148,26 @@
 			/>
 			<button class="mod-reset-btn" onclick={resetBilling} disabled={resetBusy || !resetEmail.trim()}>
 				{resetBusy ? 'RESETTING…' : 'RESET TO FREE'}
+			</button>
+		</div>
+
+		<div class="mod-list-header">— RESET WORLD —</div>
+		<p class="mod-reset-note">
+			Start the game over from the base state: every character, party, quest and the
+			invasion level go back to day 1. Accounts and billing are kept. This can't be undone.
+		</p>
+		<div class="mod-grant">
+			<input
+				class="mod-input"
+				type="text"
+				placeholder="type RESET to confirm"
+				autocomplete="off"
+				bind:value={worldResetConfirm}
+				onkeydown={(e) => { if (e.key === 'Enter') resetWorld(); }}
+				disabled={worldResetBusy}
+			/>
+			<button class="mod-reset-btn" onclick={resetWorld} disabled={worldResetBusy || worldResetConfirm.trim() !== 'RESET'}>
+				{worldResetBusy ? 'RESETTING…' : 'RESET WORLD'}
 			</button>
 		</div>
 	</div>
